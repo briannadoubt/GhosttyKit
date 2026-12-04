@@ -228,6 +228,36 @@ final class GhosttyKitTests: XCTestCase {
         XCTAssertEqual(negative.x, -1)
         XCTAssertEqual(negative.y, 14)
     }
+
+    func testClipboardPlainTextUsesExplicitLengthNotNullTerminator() {
+        // libghostty's clipboard contents carry an explicit length and are not
+        // null-terminated; reading past `len` would pick up unrelated bytes.
+        let mimePlain = strdup("text/plain")!
+        let mimeHTML = strdup("text/html")!
+        defer {
+            free(mimePlain)
+            free(mimeHTML)
+        }
+        let plainBytes = "hello world".utf8.map { CChar(bitPattern: $0) }
+        let htmlBytes = "<b>hi</b>".utf8.map { CChar(bitPattern: $0) }
+
+        plainBytes.withUnsafeBufferPointer { plain in
+            htmlBytes.withUnsafeBufferPointer { html in
+                let contents = [
+                    ghostty_clipboard_content_s(mime: mimeHTML, data: html.baseAddress, len: html.count),
+                    ghostty_clipboard_content_s(mime: mimePlain, data: plain.baseAddress, len: 5),
+                ]
+                contents.withUnsafeBufferPointer { buffer in
+                    XCTAssertEqual(GhosttyTerminalSession.clipboardPlainText(from: buffer), "hello")
+                }
+            }
+        }
+
+        let empty: [ghostty_clipboard_content_s] = []
+        empty.withUnsafeBufferPointer { buffer in
+            XCTAssertNil(GhosttyTerminalSession.clipboardPlainText(from: buffer))
+        }
+    }
 }
 
 @MainActor

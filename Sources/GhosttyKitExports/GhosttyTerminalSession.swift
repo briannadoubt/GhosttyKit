@@ -868,6 +868,23 @@ public final class GhosttyTerminalSession {
         return (Double(x) * 2, Double(y) * 2)
     }
 
+    /// Extracts the `text/plain` representations from a libghostty clipboard
+    /// write, joined by newlines.
+    ///
+    /// `ghostty_clipboard_content_s.data` is binary-safe with an explicit
+    /// `len` and is not necessarily null-terminated, so it must be decoded
+    /// using that length rather than read as a C string.
+    public nonisolated static func clipboardPlainText(
+        from contents: UnsafeBufferPointer<ghostty_clipboard_content_s>
+    ) -> String? {
+        let text = contents.compactMap { item -> String? in
+            guard let mime = item.mime, String(cString: mime) == "text/plain" else { return nil }
+            guard let data = item.data, item.len > 0 else { return "" }
+            return String(decoding: UnsafeRawBufferPointer(start: data, count: item.len), as: UTF8.self)
+        }.joined(separator: "\n")
+        return text.isEmpty ? nil : text
+    }
+
     /// Encodes scroll modifiers in the layout libghostty expects.
     ///
     /// `ghostty_input_scroll_mods_t` mirrors libghostty's `input.ScrollMods`,
@@ -1022,23 +1039,103 @@ private func ghosttyKitAction(_ app: ghostty_app_t?, _ target: ghostty_target_s,
 private func ghosttyKitReadClipboard(
     _ userdata: UnsafeMutableRawPointer?,
     _ location: ghostty_clipboard_e,
-    _ state: UnsafeMutableRawPointer?
-) -> Bool {
-    guard location != GHOSTTY_CLIPBOARD_SELECTION else { return false }
-    guard let runtime = ghosttyKitSession(from: userdata), let surface = runtime.surface else { return false }
-    guard let text = NSPasteboard.general.string(forType: .string) else { return false }
-    text.withCString { ptr in
-        ghostty_surface_complete_clipboard_request(surface, ptr, state, false)
+    _ state: UnsafeMutableRawPointer?,
+    _ mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+    _ mimesLen: Int,
+    _ list: Bool
+) -> ghostty_clipboard_read_result_e {
+    // Only the standard clipboard is backed by NSPasteboard; the selection
+    // clipboard is unsupported (supports_selection_clipboard is false) and
+    // macOS has no primary selection.
+    guard location == GHOSTTY_CLIPBOARD_STANDARD else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
+    guard let runtime = ghosttyKitSession(from: userdata), let surface = runtime.surface else {
+        return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
     }
-    return true
+
+    let text = NSPasteboard.general.string(forType: .string)
+    let requested = (0..<max(mimesLen, 0)).compactMap { index -> String? in
+        guard let mimes, let mime = mimes[index] else { return nil }
+        return String(cString: mime)
+    }
+    var contents: [(mime: String, data: Data)] = []
+    if let text, requested.contains("text/plain") {
+        contents.append((mime: "text/plain", data: Data(text.utf8)))
+    }
+    let available: [String] = list && text != nil ? ["text/plain"] : []
+
+    if contents.isEmpty && !list {
+        return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+    }
+
+    ghosttyKitCompleteClipboardRequest(surface, contents: contents, available: available, state: state)
+    return GHOSTTY_CLIPBOARD_READ_STARTED
+}
+
+private func ghosttyKitCompleteClipboardRequest(
+    _ surface: ghostty_surface_t,
+    contents: [(mime: String, data: Data)],
+    available: [String],
+    state: UnsafeMutableRawPointer?
+) {
+    // Copy everything into C memory for the duration of the call. The data is
+    // binary-safe with an explicit length and need not be null-terminated.
+    var cStrings: [UnsafeMutablePointer<CChar>] = []
+    var cDatas: [UnsafeMutableRawPointer] = []
+    defer {
+        cStrings.forEach { free($0) }
+        cDatas.forEach { $0.deallocate() }
+    }
+
+    var cContents: [ghostty_clipboard_content_s] = []
+    for entry in contents {
+        guard let mime = strdup(entry.mime) else { continue }
+        cStrings.append(mime)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: max(entry.data.count, 1), alignment: 1)
+        cDatas.append(buffer)
+        entry.data.withUnsafeBytes { source in
+            if let base = source.baseAddress {
+                buffer.copyMemory(from: base, byteCount: source.count)
+            }
+        }
+        cContents.append(ghostty_clipboard_content_s(
+            mime: mime,
+            data: buffer.assumingMemoryBound(to: CChar.self),
+            len: entry.data.count
+        ))
+    }
+
+    var cAvailable: [UnsafePointer<CChar>?] = []
+    for mime in available {
+        guard let string = strdup(mime) else { continue }
+        cStrings.append(string)
+        cAvailable.append(UnsafePointer(string))
+    }
+
+    cContents.withUnsafeBufferPointer { contentsBuffer in
+        cAvailable.withUnsafeBufferPointer { availableBuffer in
+            var complete = ghostty_clipboard_complete_s(
+                contents: contentsBuffer.baseAddress,
+                contents_len: contentsBuffer.count,
+                available: availableBuffer.baseAddress,
+                available_len: availableBuffer.count,
+                confirmed: false,
+                remember: false
+            )
+            ghostty_surface_complete_clipboard_request(surface, &complete, state)
+        }
+    }
 }
 
 private func ghosttyKitConfirmReadClipboard(
     _ userdata: UnsafeMutableRawPointer?,
-    _ string: UnsafePointer<CChar>?,
+    _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
     _ state: UnsafeMutableRawPointer?,
     _ request: ghostty_clipboard_request_e
 ) {
+    // GhosttyKit has no clipboard confirmation UI, so reads that require
+    // confirmation are denied rather than left pending forever.
+    guard let runtime = ghosttyKitSession(from: userdata), let surface = runtime.surface else { return }
+    ghostty_surface_deny_clipboard_request(surface, state)
 }
 
 private func ghosttyKitWriteClipboard(
@@ -1048,20 +1145,11 @@ private func ghosttyKitWriteClipboard(
     _ len: Int,
     _ confirm: Bool
 ) {
-    guard location != GHOSTTY_CLIPBOARD_SELECTION else { return }
+    guard location == GHOSTTY_CLIPBOARD_STANDARD else { return }
     guard let content, len > 0 else { return }
-    let items = UnsafeBufferPointer(start: content, count: len)
-    let joined = items.compactMap { item -> String? in
-        guard
-            let mime = item.mime,
-            String(cString: mime) == "text/plain",
-            let value = item.data
-        else {
-            return nil
-        }
-        return String(cString: value)
-    }.joined(separator: "\n")
-    guard !joined.isEmpty else { return }
+    guard let joined = GhosttyTerminalSession.clipboardPlainText(
+        from: UnsafeBufferPointer(start: content, count: len)
+    ) else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(joined, forType: .string)
 }

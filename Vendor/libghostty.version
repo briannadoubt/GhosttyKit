@@ -1,4 +1,4 @@
-ghostty_ref=54ac5fd21
-ghostty_commit=54ac5fd21e5eeef5e910f7f646934dc58fd373f8
-zig_version=0.15.2
-updated_at=2026-05-28T10:46:15Z
+ghostty_ref=v1.4.0
+ghostty_commit=83fb95624b0439ee660c2679b43b38c8b63769cd
+zig_version=0.17.0
+updated_at=2026-12-04T17:08:20Z
