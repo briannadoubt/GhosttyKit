@@ -841,25 +841,42 @@ public final class GhosttyTerminalSession {
     }
 
     private func translateScrollModifiers(_ event: NSEvent) -> ghostty_input_scroll_mods_t {
-        var value = ghostty_input_scroll_mods_t(translateModifiers(event.modifierFlags).rawValue)
-        switch event.momentumPhase {
-        case .began:
-            value |= ghostty_input_scroll_mods_t(GHOSTTY_MOUSE_MOMENTUM_BEGAN.rawValue << 16)
-        case .changed:
-            value |= ghostty_input_scroll_mods_t(GHOSTTY_MOUSE_MOMENTUM_CHANGED.rawValue << 16)
-        case .ended:
-            value |= ghostty_input_scroll_mods_t(GHOSTTY_MOUSE_MOMENTUM_ENDED.rawValue << 16)
-        case .cancelled:
-            value |= ghostty_input_scroll_mods_t(GHOSTTY_MOUSE_MOMENTUM_CANCELLED.rawValue << 16)
-        case .mayBegin:
-            value |= ghostty_input_scroll_mods_t(GHOSTTY_MOUSE_MOMENTUM_MAY_BEGIN.rawValue << 16)
-        default:
-            break
+        Self.scrollModifiers(
+            precision: event.hasPreciseScrollingDeltas,
+            momentumPhase: event.momentumPhase
+        )
+    }
+
+    /// Encodes scroll modifiers in the layout libghostty expects.
+    ///
+    /// `ghostty_input_scroll_mods_t` mirrors libghostty's `input.ScrollMods`,
+    /// a `packed struct(u8)`: bit 0 is the precision flag and bits 1-3 hold the
+    /// `input.Momentum` phase. `ghostty_surface_mouse_scroll` truncates the value
+    /// to a `u8`, so nothing may be placed above bit 7, and keyboard modifiers
+    /// must not be mixed in (they would alias the precision/momentum bits).
+    /// This matches upstream Ghostty's `Ghostty.Input.ScrollMods`.
+    public nonisolated static func scrollModifiers(
+        precision: Bool,
+        momentumPhase: NSEvent.Phase
+    ) -> ghostty_input_scroll_mods_t {
+        var value: ghostty_input_scroll_mods_t = 0
+        if precision {
+            value |= 0b0000_0001
         }
-        if event.hasPreciseScrollingDeltas {
-            value |= 1 << 24
-        }
+        value |= ghostty_input_scroll_mods_t(scrollMomentum(momentumPhase).rawValue & 0b111) << 1
         return value
+    }
+
+    private nonisolated static func scrollMomentum(_ phase: NSEvent.Phase) -> ghostty_input_mouse_momentum_e {
+        switch phase {
+        case .began: return GHOSTTY_MOUSE_MOMENTUM_BEGAN
+        case .stationary: return GHOSTTY_MOUSE_MOMENTUM_STATIONARY
+        case .changed: return GHOSTTY_MOUSE_MOMENTUM_CHANGED
+        case .ended: return GHOSTTY_MOUSE_MOMENTUM_ENDED
+        case .cancelled: return GHOSTTY_MOUSE_MOMENTUM_CANCELLED
+        case .mayBegin: return GHOSTTY_MOUSE_MOMENTUM_MAY_BEGIN
+        default: return GHOSTTY_MOUSE_MOMENTUM_NONE
+        }
     }
 
     private func currentDisplayID(in view: NSView) -> CGDirectDisplayID? {
