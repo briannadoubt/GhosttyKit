@@ -181,6 +181,33 @@ final class GhosttyKitTests: XCTestCase {
         XCTAssertTrue(lightTheme.contains("background = faf4ed"))
         XCTAssertTrue(darkTheme.contains("background = 191724"))
     }
+
+    func testScrollModifiersMatchLibghosttyPackedLayout() {
+        // libghostty's input.ScrollMods is packed struct(u8):
+        // bit 0 = precision, bits 1-3 = input.Momentum.
+        XCTAssertEqual(GhosttyTerminalSession.scrollModifiers(precision: false, momentumPhase: []), 0)
+        XCTAssertEqual(GhosttyTerminalSession.scrollModifiers(precision: true, momentumPhase: []), 0b0000_0001)
+
+        let expectedMomentum: [(NSEvent.Phase, Int32)] = [
+            (.began, 1),
+            (.stationary, 2),
+            (.changed, 3),
+            (.ended, 4),
+            (.cancelled, 5),
+            (.mayBegin, 6),
+        ]
+        for (phase, momentum) in expectedMomentum {
+            XCTAssertEqual(
+                GhosttyTerminalSession.scrollModifiers(precision: false, momentumPhase: phase),
+                momentum << 1,
+                "momentum phase \(phase.rawValue)"
+            )
+            let mods = GhosttyTerminalSession.scrollModifiers(precision: true, momentumPhase: phase)
+            XCTAssertEqual(mods, (momentum << 1) | 1, "momentum phase \(phase.rawValue)")
+            // ghostty_surface_mouse_scroll truncates to u8; nothing may live above bit 3.
+            XCTAssertEqual(mods & ~0b0000_1111, 0)
+        }
+    }
 }
 
 @MainActor
