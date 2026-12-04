@@ -548,7 +548,12 @@ public final class GhosttyTerminalSession {
 
     public func sendScrollWheel(_ event: NSEvent) {
         guard let surface else { return }
-        ghostty_surface_mouse_scroll(surface, event.scrollingDeltaX, event.scrollingDeltaY, translateScrollModifiers(event))
+        let deltas = Self.scrollDeltas(
+            x: event.scrollingDeltaX,
+            y: event.scrollingDeltaY,
+            precision: event.hasPreciseScrollingDeltas
+        )
+        ghostty_surface_mouse_scroll(surface, deltas.x, deltas.y, translateScrollModifiers(event))
     }
 
     public func copySelection() -> String? {
@@ -845,6 +850,22 @@ public final class GhosttyTerminalSession {
             precision: event.hasPreciseScrollingDeltas,
             momentumPhase: event.momentumPhase
         )
+    }
+
+    /// Computes the scroll deltas passed to `ghostty_surface_mouse_scroll`.
+    ///
+    /// This matches upstream Ghostty's `SurfaceView.scrollWheel(with:)`: the
+    /// event's `scrollingDeltaX`/`scrollingDeltaY` are passed through unchanged
+    /// (no sign inversion; AppKit has already applied the user's natural
+    /// scrolling preference), except that precise (trackpad / Magic Mouse)
+    /// deltas are multiplied by 2.
+    public nonisolated static func scrollDeltas(
+        x: CGFloat,
+        y: CGFloat,
+        precision: Bool
+    ) -> (x: Double, y: Double) {
+        guard precision else { return (Double(x), Double(y)) }
+        return (Double(x) * 2, Double(y) * 2)
     }
 
     /// Encodes scroll modifiers in the layout libghostty expects.

@@ -208,6 +208,26 @@ final class GhosttyKitTests: XCTestCase {
             XCTAssertEqual(mods & ~0b0000_1111, 0)
         }
     }
+
+    func testScrollDeltasPassThroughNonPreciseScrolling() {
+        let deltas = GhosttyTerminalSession.scrollDeltas(x: 1.5, y: -3, precision: false)
+        XCTAssertEqual(deltas.x, 1.5)
+        XCTAssertEqual(deltas.y, -3)
+
+        let zero = GhosttyTerminalSession.scrollDeltas(x: 0, y: 0, precision: false)
+        XCTAssertEqual(zero.x, 0)
+        XCTAssertEqual(zero.y, 0)
+    }
+
+    func testScrollDeltasDoublePreciseScrollingWithoutInvertingSign() {
+        let deltas = GhosttyTerminalSession.scrollDeltas(x: 1.25, y: -4.5, precision: true)
+        XCTAssertEqual(deltas.x, 2.5)
+        XCTAssertEqual(deltas.y, -9)
+
+        let negative = GhosttyTerminalSession.scrollDeltas(x: -0.5, y: 7, precision: true)
+        XCTAssertEqual(negative.x, -1)
+        XCTAssertEqual(negative.y, 14)
+    }
 }
 
 @MainActor
