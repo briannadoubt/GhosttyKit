@@ -1,32 +1,74 @@
 name: Refresh libghostty
 
+# Dependabot bumps Vendor/ghostty-upstream but can't rebuild the vendored
+# XCFramework, so this job does it and pushes the result to the PR branch.
+#
+# It used to run on pull_request_target, which GitHub blocks by default in
+# public repositories since 2026-12-02. Instead it runs daily, an hour after
+# Dependabot's submodule check, and on demand, and finds the PRs itself.
+
 on:
-  pull_request_target:
-    types:
-      - opened
-      - reopened
-      - synchronize
-    paths:
-      - .gitmodules
-      - Vendor/ghostty-upstream
+  schedule:
+    - cron: "30 11 * * *"
   workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to refresh (defaults to every open Dependabot libghostty PR)
+        required: false
+        type: string
 
 permissions:
   contents: write
-  pull-requests: write
+  actions: write
+
+concurrency:
+  group: refresh-libghostty
+  cancel-in-progress: false
 
 jobs:
+  find:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      branches: ${{ steps.find.outputs.branches }}
+    steps:
+      - name: Find branches that need a refresh
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REQUESTED: ${{ inputs.branch }}
+        run: |
+          if [[ -n "$REQUESTED" ]]; then
+            branches=$(jq -cn --arg b "$REQUESTED" '[$b]')
+          else
+            # Open Dependabot submodule PRs whose last commit isn't already a refresh.
+            branches=$(gh pr list --repo "$REPO" --state open --author "app/dependabot" \
+              --json headRefName,commits \
+              --jq '[.[] | select(.headRefName | startswith("dependabot/submodules/Vendor/ghostty-upstream"))
+                     | select(.commits[-1].messageHeadline != "build: refresh vendored libghostty")
+                     | .headRefName]')
+          fi
+          echo "Branches to refresh: $branches"
+          echo "branches=$branches" >> "$GITHUB_OUTPUT"
+
   refresh:
-    if: github.event_name == 'workflow_dispatch' || github.actor == 'dependabot[bot]'
+    needs: find
+    if: needs.find.outputs.branches != '[]'
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.find.outputs.branches) }}
 
     steps:
       - name: Check out branch
         uses: actions/checkout@v7
         with:
           persist-credentials: true
-          repository: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.ref || github.ref_name }}
+          ref: ${{ matrix.branch }}
           submodules: recursive
 
       - name: Verify runner architecture
@@ -36,7 +78,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}
-          ref: ${{ github.event_name == 'pull_request_target' && github.base_ref || github.ref_name }}
           path: .ghosttykit-tools
           sparse-checkout: Scripts/install-zig-from-ghostty.sh
           sparse-checkout-cone-mode: false
@@ -83,3 +124,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "build: refresh vendored libghostty"
           git push
+
+      # Pushes made with GITHUB_TOKEN don't start other workflows, so start
+      # CI on the refreshed branch explicitly.
+      - name: Run CI on the refreshed branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ matrix.branch }}
+        run: gh workflow run ci.yml --repo "${{ github.repository }}" --ref "$BRANCH"
