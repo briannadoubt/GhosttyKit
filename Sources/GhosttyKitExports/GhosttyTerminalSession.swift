@@ -346,10 +346,9 @@ public final class GhosttyTerminalHost: GhosttyTerminalHostProtocol {
     private static func collectDiagnostics(from config: ghostty_config_t?) -> [GhosttyTerminalConfigDiagnostic] {
         guard let config else { return [] }
         let count = ghostty_config_diagnostics_count(config)
-        return (0..<count).compactMap { index in
+        return (0..<count).map { index in
             let diagnostic = ghostty_config_get_diagnostic(config, index)
-            guard let message = diagnostic.message else { return nil }
-            return GhosttyTerminalConfigDiagnostic(message: String(cString: message))
+            return GhosttyTerminalConfigDiagnostic(message: String(cString: diagnostic.message))
         }
     }
 }
@@ -495,12 +494,12 @@ public final class GhosttyTerminalSession {
 
     public func sendKeyDown(_ event: NSEvent, text: String?) {
         sendKeyEvent(event, action: event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS, text: text)
-        ghostty_surface_refresh(surface)
+        if let surface { ghostty_surface_refresh(surface) }
     }
 
     public func sendKeyUp(_ event: NSEvent) {
         sendKeyEvent(event, action: GHOSTTY_ACTION_RELEASE, text: nil)
-        ghostty_surface_refresh(surface)
+        if let surface { ghostty_surface_refresh(surface) }
     }
 
     public func insertText(_ text: String) {
@@ -878,9 +877,9 @@ public final class GhosttyTerminalSession {
         from contents: UnsafeBufferPointer<ghostty_clipboard_content_s>
     ) -> String? {
         let text = contents.compactMap { item -> String? in
-            guard let mime = item.mime, String(cString: mime) == "text/plain" else { return nil }
-            guard let data = item.data, item.len > 0 else { return "" }
-            return String(decoding: UnsafeRawBufferPointer(start: data, count: item.len), as: UTF8.self)
+            guard String(cString: item.mime) == "text/plain" else { return nil }
+            guard item.len > 0 else { return "" }
+            return String(decoding: UnsafeRawBufferPointer(start: item.data, count: item.len), as: UTF8.self)
         }.joined(separator: "\n")
         return text.isEmpty ? nil : text
     }
@@ -991,10 +990,10 @@ private extension Optional where Wrapped == String {
 }
 
 private extension Collection where Element == String {
-    func withCStrings<T>(_ body: ([UnsafePointer<CChar>?]) -> T) -> T {
+    func withCStrings<T>(_ body: ([UnsafePointer<CChar>]) -> T) -> T {
         var strings = Array(self)
         return strings.withUnsafeMutableBufferPointer { buffer in
-            var pointers: [UnsafePointer<CChar>?] = []
+            var pointers: [UnsafePointer<CChar>] = []
             pointers.reserveCapacity(buffer.count)
             func appendPointer(at index: Int) -> T {
                 if index == buffer.count {
@@ -1017,8 +1016,7 @@ private func ghosttyKitWakeup(_ userdata: UnsafeMutableRawPointer?) {
     }
 }
 
-private func ghosttyKitAction(_ app: ghostty_app_t?, _ target: ghostty_target_s, _ action: ghostty_action_s) -> Bool {
-    guard let app else { return false }
+private func ghosttyKitAction(_ app: ghostty_app_t, _ target: ghostty_target_s, _ action: ghostty_action_s) -> Bool {
     guard let host = ghosttyKitHost(from: ghostty_app_userdata(app)) else { return false }
     let terminalAction = ghosttyTerminalAction(from: action)
     Task { @MainActor in
@@ -1039,8 +1037,8 @@ private func ghosttyKitAction(_ app: ghostty_app_t?, _ target: ghostty_target_s,
 private func ghosttyKitReadClipboard(
     _ userdata: UnsafeMutableRawPointer?,
     _ location: ghostty_clipboard_e,
-    _ state: UnsafeMutableRawPointer?,
-    _ mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+    _ state: UnsafeMutableRawPointer,
+    _ mimes: UnsafePointer<UnsafePointer<CChar>>,
     _ mimesLen: Int,
     _ list: Bool
 ) -> ghostty_clipboard_read_result_e {
@@ -1053,10 +1051,7 @@ private func ghosttyKitReadClipboard(
     }
 
     let text = NSPasteboard.general.string(forType: .string)
-    let requested = (0..<max(mimesLen, 0)).compactMap { index -> String? in
-        guard let mimes, let mime = mimes[index] else { return nil }
-        return String(cString: mime)
-    }
+    let requested = (0..<max(mimesLen, 0)).map { String(cString: mimes[$0]) }
     var contents: [(mime: String, data: Data)] = []
     if let text, requested.contains("text/plain") {
         contents.append((mime: "text/plain", data: Data(text.utf8)))
@@ -1075,7 +1070,7 @@ private func ghosttyKitCompleteClipboardRequest(
     _ surface: ghostty_surface_t,
     contents: [(mime: String, data: Data)],
     available: [String],
-    state: UnsafeMutableRawPointer?
+    state: UnsafeMutableRawPointer
 ) {
     // Copy everything into C memory for the duration of the call. The data is
     // binary-safe with an explicit length and need not be null-terminated.
@@ -1104,7 +1099,7 @@ private func ghosttyKitCompleteClipboardRequest(
         ))
     }
 
-    var cAvailable: [UnsafePointer<CChar>?] = []
+    var cAvailable: [UnsafePointer<CChar>] = []
     for mime in available {
         guard let string = strdup(mime) else { continue }
         cStrings.append(string)
@@ -1128,8 +1123,8 @@ private func ghosttyKitCompleteClipboardRequest(
 
 private func ghosttyKitConfirmReadClipboard(
     _ userdata: UnsafeMutableRawPointer?,
-    _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
-    _ state: UnsafeMutableRawPointer?,
+    _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>,
+    _ state: UnsafeMutableRawPointer,
     _ request: ghostty_clipboard_request_e
 ) {
     // GhosttyKit has no clipboard confirmation UI, so reads that require
@@ -1141,12 +1136,12 @@ private func ghosttyKitConfirmReadClipboard(
 private func ghosttyKitWriteClipboard(
     _ userdata: UnsafeMutableRawPointer?,
     _ location: ghostty_clipboard_e,
-    _ content: UnsafePointer<ghostty_clipboard_content_s>?,
+    _ content: UnsafePointer<ghostty_clipboard_content_s>,
     _ len: Int,
     _ confirm: Bool
 ) {
     guard location == GHOSTTY_CLIPBOARD_STANDARD else { return }
-    guard let content, len > 0 else { return }
+    guard len > 0 else { return }
     guard let joined = GhosttyTerminalSession.clipboardPlainText(
         from: UnsafeBufferPointer(start: content, count: len)
     ) else { return }

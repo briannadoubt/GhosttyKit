@@ -6,12 +6,9 @@ final class GhosttyKitTests: XCTestCase {
     func testGhosttyInfoExposesAVersion() {
         let info = ghostty_info()
 
-        XCTAssertNotNil(info.version)
         XCTAssertGreaterThan(info.version_len, 0)
 
-        guard let versionPointer = info.version else {
-            return XCTFail("ghostty_info() returned a nil version pointer")
-        }
+        let versionPointer = info.version
 
         let versionBytes = UnsafeBufferPointer(start: versionPointer, count: Int(info.version_len))
         let version = String(decoding: versionBytes.map(UInt8.init(bitPattern:)), as: UTF8.self)
@@ -244,8 +241,8 @@ final class GhosttyKitTests: XCTestCase {
         plainBytes.withUnsafeBufferPointer { plain in
             htmlBytes.withUnsafeBufferPointer { html in
                 let contents = [
-                    ghostty_clipboard_content_s(mime: mimeHTML, data: html.baseAddress, len: html.count),
-                    ghostty_clipboard_content_s(mime: mimePlain, data: plain.baseAddress, len: 5),
+                    ghostty_clipboard_content_s(mime: mimeHTML, data: html.baseAddress!, len: html.count),
+                    ghostty_clipboard_content_s(mime: mimePlain, data: plain.baseAddress!, len: 5),
                 ]
                 contents.withUnsafeBufferPointer { buffer in
                     XCTAssertEqual(GhosttyTerminalSession.clipboardPlainText(from: buffer), "hello")
